@@ -128,6 +128,18 @@ class UnifiedWorkspaceTests(unittest.TestCase):
         self.assertIn("Publish this video", self.script)
         self.assertIn("Every saved video and its real publishing status", self.page)
 
+    def test_sidebar_video_is_persisted_to_chat_with_publish_controls(self):
+        self.assertIn('@app.post("/api/autopilot/sidebar-video-chat")', self.app)
+        self.assertIn("syncCreationChat('started')", self.script)
+        self.assertIn("syncCreationChat('completed', state.asset)", self.script)
+        self.assertGreaterEqual(self.script.count("syncCreationChat('completed', state.asset)"), 2)
+        self.assertIn("existing_message", self.app)
+        self.assertIn("async function finalizeConcept(post)", self.script)
+        self.assertIn("/finalize/status", self.script)
+        self.assertIn('"tool": "finalize_video"', self.app)
+        self.assertIn('"publish_ready": True', self.app)
+        self.assertIn('"source": "sidebar_create_video"', self.app)
+
     def test_active_page_survives_refresh_and_browser_navigation(self):
         self.assertIn("url.searchParams.set('view', name)", self.script)
         self.assertIn("history.replaceState", self.script)

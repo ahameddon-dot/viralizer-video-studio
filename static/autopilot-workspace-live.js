@@ -493,6 +493,38 @@
     state.concepts = data.concepts || state.concepts;
     state.concept = state.concepts.find(item => String(item.id) === String(state.concept.id)) || state.concepts[0];
   }
+  async function syncCreationChat(stage, asset = null) {
+    if (!state.concept?.id) return;
+    const saved = await api('/api/autopilot/sidebar-video-chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        conversation_id: state.conversationId,
+        concept_id: state.concept.id,
+        workflow_run_id: state.workflow?.id || asset?.workflow_run_id || '',
+        asset_version_id: asset?.id || '',
+        stage
+      })
+    });
+    state.conversationId = saved.conversation_id;
+  }
+  async function finalizeConcept(post) {
+    let job = await api(`/api/autopilot/concepts/${encodeURIComponent(state.concept.id)}/finalize`, {
+      method: 'POST', body: JSON.stringify(post)
+    });
+    if (job.asset) return job.asset; // Backward compatibility with synchronous deployments.
+    for (let attempt = 0; attempt < 180; attempt++) {
+      if (job.status === 'succeeded') {
+        const asset = job.result?.asset;
+        if (!asset?.id) throw new Error('Final assembly completed without a saved video asset.');
+        return asset;
+      }
+      if (job.status === 'failed') throw new Error(job.error || 'Final video assembly failed.');
+      if (attempt) await delay(3000);
+      job = await api(`/api/autopilot/concepts/${encodeURIComponent(state.concept.id)}/finalize/status`);
+      $('#progressCopy').textContent = job.stage || 'Assembling and saving the final video…';
+    }
+    throw new Error('Final video is still assembling. Resume production to continue checking it.');
+  }
   function renderProductionKeyframes() {
     $('#productionKeyframes').innerHTML = [0, 1, 2].map(scene => {
       const frame = currentKeyframe(scene), image = frame?.image_url || frame?.url || '';
@@ -518,6 +550,7 @@
     $('#resumeProduction').disabled = true;
     try {
       if (!state.workflow) state.workflow = (await api(`/api/autopilot/workflows/start/${encodeURIComponent(state.concept.id)}`, { method: 'POST' })).workflow;
+      await syncCreationChat('started');
       await reloadConcept();
       const forceRegeneration = state.forceRegenerateKeyframes;
       const needsImages = forceRegeneration || [0, 1, 2].some(index => !currentKeyframe(index));
@@ -566,7 +599,8 @@
         title: state.topic.title, caption: [content.narrative, content.cta].filter(Boolean).join('\n\n'),
         hashtags: (profileData().hashtags || []).length ? profileData().hashtags : ['#Viralizer']
       };
-      state.asset = (await api(`/api/autopilot/concepts/${encodeURIComponent(state.concept.id)}/finalize`, { method: 'POST', body: JSON.stringify(post) })).asset;
+      state.asset = await finalizeConcept(post);
+      await syncCreationChat('completed', state.asset);
       markTask('#taskThree', 'complete', 'Complete'); updateProgress(100, 'Your real video is ready', 'Review the exact asset before anything is published', 3);
       stopProductionTimer();
       await renderApproval(post); showScreen('approve'); toast('Real video ready for your approval.');
@@ -611,8 +645,8 @@
     try {
       let asset = state.asset;
       if (!assetMatchesPost(asset, post)) {
-        const exactAsset = await api(`/api/autopilot/concepts/${encodeURIComponent(state.concept.id)}/finalize`, { method: 'POST', body: JSON.stringify({ workflow_run_id: state.workflow.id, concept_id: state.concept.id, ...post }) });
-        asset = exactAsset.asset; state.asset = asset;
+        asset = await finalizeConcept({ workflow_run_id: state.workflow.id, concept_id: state.concept.id, ...post });
+        state.asset = asset;
       }
       for (const destination_id of destinations) {
         const approved = await api('/api/autopilot/publications/approve', { method: 'POST', body: JSON.stringify({ workflow_run_id: state.workflow.id, asset_version_id: asset.id, destination_id, scheduled_at: 0, ...post }) });
@@ -744,6 +778,8 @@
         renderConcept();
         if ([0, 1, 2].every(index => currentKeyframe(index))) renderProductionKeyframes();
         if (state.asset) {
+          await syncCreationChat('started');
+          await syncCreationChat('completed', state.asset);
           renderRestoredProduction();
           if (state.current === 'approve') renderApproval(postFromAsset());
         }

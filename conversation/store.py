@@ -132,6 +132,20 @@ def append_message(root: Path, customer_id: str, conversation_id: str, role: str
             raise ValueError("Conversation was not found for this customer.")
         if dict(thread)["status"] != "active":
             raise ValueError("Conversation is archived.")
+        # Resumable workflows may repeat the same persistence request after a
+        # refresh or provider retry. A stable correlation id makes those writes
+        # idempotent without suppressing ordinary chat messages.
+        if correlation_id:
+            existing = db.execute(
+                """SELECT * FROM conversation_messages
+                WHERE conversation_id=? AND customer_id=? AND correlation_id=?
+                ORDER BY sequence LIMIT 1""",
+                (conversation_id, customer_id, correlation_id[:128]),
+            ).fetchone()
+            if existing:
+                result = dict(existing)
+                result["content"] = _load(result.pop("content_json"), {})
+                return result
         next_title = _meaningful_conversation_title(str(dict(thread).get("title") or ""), content) if role == "user" else str(dict(thread).get("title") or "")
         sequence_row = db.execute(
             """UPDATE conversation_threads SET message_sequence=message_sequence+1,title=?,updated_at=?

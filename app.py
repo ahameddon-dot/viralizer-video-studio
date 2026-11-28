@@ -1386,6 +1386,16 @@ class AutopilotNarrationLockRequest(BaseModel):
     narration: str = Field(default="", max_length=4096)
 
 
+class SidebarVideoChatRequest(BaseModel):
+    """Durably mirror sidebar video creation into the customer's chat history."""
+
+    conversation_id: str = Field(default="", max_length=64)
+    concept_id: str = Field(min_length=1, max_length=64)
+    workflow_run_id: str = Field(default="", max_length=64)
+    asset_version_id: str = Field(default="", max_length=64)
+    stage: str = Field(pattern=r"^(started|completed)$")
+
+
 class PerformanceTrackingRequest(BaseModel):
     interval_hours: int
 
@@ -2429,6 +2439,99 @@ async def store_conversation_message(request: Request, conversation_id: str, pay
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"message": message, "assistant_response": None, "model_orchestration_enabled": MODEL_ORCHESTRATION_ENABLED}
+
+
+@app.post("/api/autopilot/sidebar-video-chat")
+async def sync_sidebar_video_chat(request: Request, payload: SidebarVideoChatRequest):
+    """Save sidebar-created videos in chat without trusting browser-supplied assistant content."""
+    user = autopilot_user(request)
+    customer_id = str(user.get("sub", ""))
+    concept = get_concept(ROOT, customer_id, payload.concept_id)
+    if not concept:
+        raise HTTPException(404, "Creative concept was not found for this customer.")
+
+    content = concept.get("content") or {}
+    with _connect(ROOT) as db:
+        opportunity = db.execute(
+            "SELECT title FROM autopilot_opportunities WHERE id=? AND customer_id=?",
+            (concept.get("opportunity_id"), customer_id),
+        ).fetchone()
+    opportunity_title = dict(opportunity).get("title") if opportunity else ""
+    title = " ".join(str(opportunity_title or content.get("title") or content.get("hook") or "Create a video").split())[:200]
+
+    correlation_id = (
+        f"sidebar-video:{payload.asset_version_id}:completed"
+        if payload.stage == "completed" and payload.asset_version_id
+        else f"sidebar-video:{payload.concept_id}:started"
+    )
+    conversation_id = payload.conversation_id
+    if not conversation_id:
+        # Recover the original chat after reload instead of creating a second
+        # sidebar-video chat for the same durable workflow event.
+        with _connect(ROOT) as db:
+            existing_message = db.execute(
+                """SELECT conversation_id FROM conversation_messages
+                WHERE customer_id=? AND correlation_id=? ORDER BY created_at LIMIT 1""",
+                (customer_id, correlation_id[:128]),
+            ).fetchone()
+        if existing_message:
+            conversation_id = str(dict(existing_message)["conversation_id"])
+    if conversation_id:
+        try:
+            get_conversation(ROOT, customer_id, conversation_id, include_messages=False)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+    else:
+        conversation = create_conversation(
+            ROOT, customer_id, title, "", str(user.get("email") or user.get("sub") or ""),
+        )
+        conversation_id = str(conversation["id"])
+
+    if payload.stage == "started":
+        message = append_message(
+            ROOT, customer_id, conversation_id, "user",
+            {
+                "type": "video_creation_request",
+                "text": f"Create a video about {title}",
+                "concept_id": payload.concept_id,
+                "workflow_run_id": payload.workflow_run_id,
+                "source": "sidebar_create_video",
+            },
+            correlation_id,
+        )
+        return {"conversation_id": conversation_id, "message": message, "stage": "started"}
+
+    assets = list_asset_versions(ROOT, customer_id, payload.workflow_run_id)
+    asset = next((item for item in assets if str(item.get("id")) == payload.asset_version_id), None)
+    if not asset or str(asset.get("concept_id")) != payload.concept_id:
+        raise HTTPException(404, "Completed video was not found for this customer workflow.")
+    media_url = str(asset.get("media_url") or "")
+    try:
+        hashtags = json.loads(asset.get("hashtags_json") or "[]")
+    except (TypeError, ValueError):
+        hashtags = []
+    public_asset = {
+        "id": asset.get("id"), "concept_id": asset.get("concept_id"),
+        "workflow_run_id": asset.get("workflow_run_id"), "title": asset.get("title") or title,
+        "caption": asset.get("caption") or "", "hashtags": hashtags,
+        "media_url": media_url, "video_url": media_url, "status": asset.get("status"),
+    }
+    message = append_message(
+        ROOT, customer_id, conversation_id, "assistant",
+        {
+            "type": "tool_result",
+            "text": "Your final video is ready to review, download, or publish.",
+            "tool": "finalize_video",
+            "media_url": media_url,
+            "result": {
+                "asset": public_asset, "media_url": media_url, "video_url": media_url,
+                "publish_ready": True, "publish_url": "/autopilot-workspace?view=approve",
+                "source": "sidebar_create_video",
+            },
+        },
+        correlation_id,
+    )
+    return {"conversation_id": conversation_id, "message": message, "stage": "completed", "asset": public_asset}
 
 
 @app.post("/api/conversations/{conversation_id}/respond")

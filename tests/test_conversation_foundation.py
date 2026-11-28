@@ -51,6 +51,19 @@ class ConversationFoundationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             get_conversation(self.root, "customer-2", self.conversation["id"])
 
+    def test_message_correlation_id_makes_resumable_writes_idempotent(self):
+        first = append_message(
+            self.root, "customer-1", self.conversation["id"], "assistant",
+            {"type": "tool_result", "text": "Video ready"}, "sidebar-video:asset-1:completed",
+        )
+        repeated = append_message(
+            self.root, "customer-1", self.conversation["id"], "assistant",
+            {"type": "tool_result", "text": "Video ready"}, "sidebar-video:asset-1:completed",
+        )
+        self.assertEqual(first["id"], repeated["id"])
+        loaded = get_conversation(self.root, "customer-1", self.conversation["id"])
+        self.assertEqual(1, len(loaded["messages"]))
+
     def test_message_and_tool_arguments_are_redacted_before_persistence(self):
         message = append_message(self.root, "customer-1", self.conversation["id"], "user", {
             "text": "connect account", "access_token": "secret", "nested": {"Authorization": "Bearer secret"},
