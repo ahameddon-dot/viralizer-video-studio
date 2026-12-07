@@ -614,11 +614,37 @@ class CreatorthonV3Tests(unittest.TestCase):
         ):
             self.assertIn(expected, page)
         self.assertIn("custom_prompt_confirmed:state.promptMode==='custom'", page)
-        self.assertIn("speech_script_reviewed:$('#speechReviewed').checked", page)
-        self.assertIn("hashtags_reviewed:$('#hashtagsReviewed').checked", page)
+        self.assertIn("speech_script_reviewed:true", page)
+        self.assertIn("hashtags_reviewed:true", page)
+        self.assertNotIn('id="speechReviewed"', page)
+        self.assertNotIn('id="hashtagsReviewed"', page)
         self.assertIn("topic_mismatch_acknowledged:", page)
         self.assertIn("duration:state.duration", page)
         self.assertIn("aspect_ratio:state.aspectRatio", page)
+
+    def test_v3_objectives_are_optional_topic_aware_and_preserve_the_story(self):
+        page = (ROOT / "static" / "creatorthon-v3.html").read_text(encoding="utf-8")
+        self.assertIn("Optional creative direction", page)
+        self.assertIn("function topicAwareObjectivePresets()", page)
+        self.assertIn("Entertainment update", page)
+        self.assertIn("Let Viralizer direct it", page)
+        self.assertIn("Selected story and named subjects — preserve exactly:", page)
+        self.assertIn("selected_story_anchor:topicTitle", page)
+
+    def test_v3_has_no_invented_appearance_and_locks_confirmed_review(self):
+        page = (ROOT / "static" / "creatorthon-v3.html").read_text(encoding="utf-8")
+        self.assertNotIn("state.confirmedConfig={face:'No Face',appearance:'American'}", page)
+        self.assertIn('<option value="">No preference</option><option>American</option>', page)
+        self.assertIn("function setReviewLocked", page)
+        self.assertIn("if(state.generationLocked)return", page)
+        self.assertIn("Your review is frozen. Sending one confirmed request", page)
+        self.assertIn("working-card", page)
+
+    def test_objective_refinement_reanchors_missing_named_subjects(self):
+        topic = {"topic": "Shah Rukh Khan and Kareena Kapoor Daddy Cool gets international love"}
+        result = app._anchor_refined_objective(topic, "Explain why this entertainment story matters.")
+        self.assertIn("Shah Rukh Khan", result)
+        self.assertIn("Kareena Kapoor", result)
 
 
 if __name__ == "__main__":

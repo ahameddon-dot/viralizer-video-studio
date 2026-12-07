@@ -4329,12 +4329,25 @@ def _objective_format(value: str) -> str:
     return next((label for terms, label in formats if any(term in lowered for term in terms)), "Creator-directed video")
 
 
+def _anchor_refined_objective(topic: dict[str, Any], refined: str) -> str:
+    """Keep the selected story and its named subjects in every refined direction."""
+    title = " ".join(_topic_title_value(topic).split())
+    direction = " ".join(str(refined or "").split())
+    if not title:
+        return direction
+    if title.casefold() in direction.casefold():
+        return direction
+    return f'Keep the selected story and named subjects central: "{title}". {direction}'.strip()
+
+
 async def _refine_creator_objective(topic: dict[str, Any], objective: str, role: str) -> dict[str, Any]:
     original = " ".join(objective.split())
     fallback_format = _objective_format(original)
     fallback = {
         "original_objective": original,
-        "refined_objective": f"Create a {fallback_format.lower()} that follows this direction: {original}",
+        "refined_objective": _anchor_refined_objective(
+            topic, f"Create a {fallback_format.lower()} that follows this direction: {original}"
+        ),
         "video_format": fallback_format,
         "objective_match": 100,
     }
@@ -4345,6 +4358,8 @@ async def _refine_creator_objective(topic: dict[str, Any], objective: str, role:
 Return JSON only: {"refined_objective":"...","video_format":"...","objective_match":0}.
 Rules:
 - Preserve the user's intent; do not replace it with a different objective.
+- Preserve the exact selected story and every named person, title, brand, team, place, and event from source_topic.
+- The requested format adds structure; it must never replace or generalize the source subject.
 - Ground the objective in the supplied source topic and creator role without inventing facts.
 - refined_objective must say what the video should accomplish, its structure, and intended ending in at most 55 words.
 - video_format should be a short label such as Product review, Tutorial, Presentation, Comparison, News explanation, Educational explainer, Promotional video, or Opinion/commentary.
@@ -4367,7 +4382,9 @@ Rules:
                                          headers={"Authorization": f"Bearer {key}"}, json=payload)
         response.raise_for_status()
         result = json.loads(_openai_response_text(response.json()))
-        refined = " ".join(str(result.get("refined_objective") or "").split())
+        refined = _anchor_refined_objective(
+            topic, " ".join(str(result.get("refined_objective") or "").split())
+        )
         if not refined:
             return fallback
         return {
