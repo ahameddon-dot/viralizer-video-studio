@@ -83,6 +83,18 @@ class UnifiedWorkspaceTests(unittest.TestCase):
         self.assertIn("LIVE UNIFIED WORKSPACE", self.page)
         self.assertIn("provider costs and publishing require approval", self.page)
 
+    def test_workspace_video_previews_are_lazy_and_bounded(self):
+        creatorthon = (ROOT / "static" / "creatorthon-workspace.html").read_text(encoding="utf-8")
+        self.assertIn('data-video-src=', creatorthon)
+        self.assertIn('preload="none"', creatorthon)
+        self.assertIn('MAX_VIDEO_LOADS=3', creatorthon)
+        self.assertIn('IntersectionObserver', creatorthon)
+
+    def test_workspace_database_reads_do_not_block_health_checks(self):
+        self.assertIn('await asyncio.to_thread(workspace, ROOT, user)', self.app)
+        self.assertIn('await asyncio.to_thread(list_participant_videos, ROOT, limit=1000)', self.app)
+        self.assertIn('await asyncio.to_thread(get_youtube_connection', self.app)
+
     def test_single_journey_replaces_customer_facing_modes(self):
         for step in ("Choose topic", "Create", "Produce", "Approve", "Learn"):
             self.assertIn(step, self.page)

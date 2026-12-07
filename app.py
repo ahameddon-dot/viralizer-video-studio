@@ -2064,7 +2064,11 @@ async def creatorthon_profile(request: Request):
 @app.get("/api/creatorthon/workspace")
 async def creatorthon_workspace(request: Request):
     """Return the signed-in user's complete, account-scoped creation history."""
-    return _public_workspace(workspace(ROOT, creatorthon_user(request)))
+    # workspace() performs several database reads.  Keep those reads away from
+    # the ASGI event loop so video-library traffic cannot starve /health.
+    user = creatorthon_user(request)
+    data = await asyncio.to_thread(workspace, ROOT, user)
+    return _public_workspace(data)
 
 
 @app.get("/api/creatorthon/projects/{project_id}")
@@ -2238,7 +2242,7 @@ def _video_file_response(
 async def view_creatorthon_project_video(request: Request, project_id: str, download: bool = False):
     """Open a signed-in user's finished video without exposing another user's media."""
     user = creatorthon_user(request)
-    result = update_project(ROOT, str(user.get("sub", "")), project_id, {})
+    result = await asyncio.to_thread(update_project, ROOT, str(user.get("sub", "")), project_id, {})
     if not result:
         raise HTTPException(404, "Creatorthon project not found.")
     video_url = str(result.get("video_url") or "").strip()
@@ -5237,12 +5241,16 @@ async def delete_creatorthon_insight(request: Request, job_id: str):
 @app.get("/api/creatorthon/event-status")
 async def creatorthon_event_status(request: Request):
     user = creatorthon_user(request)
-    capacity = event_capacity(ROOT, int(os.getenv("CREATORTHON_EVENT_USER_LIMIT", "50")))
+    capacity = await asyncio.to_thread(
+        event_capacity, ROOT, int(os.getenv("CREATORTHON_EVENT_USER_LIMIT", "50"))
+    )
     if _unlimited_creatorthon_user(user):
         return {"generation_used": False, "generation_status": "unlimited", "unlimited": True,
                 "admin": _creatorthon_admin_user(user), "participant_number": None,
                 "capacity": capacity, "participant_label": "Organizer"}
-    status = generation_entitlement(ROOT, str(user.get("sub", "")), str(user.get("email") or ""))
+    status = await asyncio.to_thread(
+        generation_entitlement, ROOT, str(user.get("sub", "")), str(user.get("email") or "")
+    )
     seat_number = int(status.get("seat_number") or 0)
     used = int(status.get("generation_count") or 0)
     allowance = 1 + int(status.get("extra_generation_credits") or 0)
@@ -5308,7 +5316,8 @@ async def creatorthon_public_demos():
         "video_url": concept_b_base + filename, "thumbnail_url": "", "provider": "Concept B",
         "aspect_ratio": "9:16", "quality": "Curated demo", "approved_at": 1,
     } for slug, title, category, filename, featured in concept_b_specs]
-    for video in list_participant_videos(ROOT, limit=1000):
+    participant_videos = await asyncio.to_thread(list_participant_videos, ROOT, limit=1000)
+    for video in participant_videos:
         demo = video.get("demo") or {}
         if not demo.get("approved"):
             continue
@@ -5330,7 +5339,8 @@ async def creatorthon_public_demos():
 
 @app.get("/api/creatorthon/demos/{project_id}/video")
 async def creatorthon_public_demo_video(request: Request, project_id: str):
-    video = next((item for item in list_participant_videos(ROOT, limit=1000) if item.get("id") == project_id), None)
+    participant_videos = await asyncio.to_thread(list_participant_videos, ROOT, limit=1000)
+    video = next((item for item in participant_videos if item.get("id") == project_id), None)
     if not video or not (video.get("demo") or {}).get("approved"):
         raise HTTPException(404, "Approved demo video not found")
     match = re.fullmatch(r"/api/finished-video/(viralizer-(?:hybrid-)?[a-f0-9]{32}\.mp4)", str(video.get("video_url") or ""))
@@ -5704,13 +5714,14 @@ async def creatorthon_publishing_status(request: Request):
 @app.get("/api/creatorthon/youtube/status")
 async def creatorthon_youtube_status(request: Request):
     user = creatorthon_user(request)
-    connection = get_youtube_connection(ROOT, str(user.get("sub", "")))
+    connection = await asyncio.to_thread(get_youtube_connection, ROOT, str(user.get("sub", "")))
+    platforms = await asyncio.to_thread(publishing_status)
     return {
         "connected": bool(connection),
         "channel_id": str((connection or {}).get("channel_id") or ""),
         "channel_title": str((connection or {}).get("channel_title") or ""),
         "oauth_email": str((connection or {}).get("oauth_email") or ""),
-        "central_fallback_configured": bool(publishing_status()["youtube"]["configured"]),
+        "central_fallback_configured": bool(platforms["youtube"]["configured"]),
         "central_channel_title": os.getenv("YOUTUBE_CHANNEL_TITLE", "Viralizer YouTube").strip() or "Viralizer YouTube",
     }
 
