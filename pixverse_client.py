@@ -413,6 +413,27 @@ class PixVerseClient:
             raise PixVerseError("PixVerse did not return a video id.")
         return int(video_id)
 
+    async def generate_lip_sync(
+        self,
+        source_video_id: int,
+        text: str,
+        *,
+        speaker_id: str = "auto",
+    ) -> int:
+        content = re.sub(r"\s+", " ", str(text or "")).strip()
+        if not content:
+            raise PixVerseError("Lip-sync speech cannot be empty.")
+        payload = {
+            "source_video_id": int(source_video_id),
+            "lip_sync_tts_speaker_id": speaker_id or "auto",
+            "lip_sync_tts_content": content[:200],
+        }
+        result = await self._post_generation("video/lip_sync/generate", payload)
+        video_id = result.get("video_id")
+        if video_id is None:
+            raise PixVerseError("PixVerse did not return a lip-sync video id.")
+        return int(video_id)
+
     async def generate_fusion(
         self,
         image_references: list[dict[str, Any]],

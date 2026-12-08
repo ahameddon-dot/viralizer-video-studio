@@ -41,7 +41,8 @@ from video_providers import (
     provider_catalog,
     video_status as provider_video_status,
 )
-from media_finisher import MediaFinisherError, _download as download_provider_media, finish_video
+from media_finisher import MediaFinisherError, _download as download_provider_media, finish_video, prepare_scene_audio
+from scene_speech import VISIBLE_DIALOGUE, scene_narration, scene_speech_mode
 from saved_videos import SavedVideoError, list_saved_videos, save_video
 from long_video import start as start_long_video, status as long_video_status
 from production_controller import prepare_production, record_production
@@ -3177,13 +3178,25 @@ async def animate_autopilot_keyframe(request: Request, concept_id: str, payload:
     if not path.is_file():
         raise HTTPException(404, "Keyframe image file was not found.")
     scene = scenes[payload.scene_index]
+    speech_mode = scene_speech_mode(scene)
+    narration = scene_narration(scene)
+    motion_prompt = str(scene.get("motion_prompt") or "")
+    if speech_mode == VISIBLE_DIALOGUE and narration:
+        motion_prompt += " The primary visible speaker delivers the supplied line naturally to camera; keep the face clearly visible and avoid cuts or obstructions around the mouth."
+    else:
+        motion_prompt += " This is voice-over or silent B-roll: nobody speaks on camera, all visible mouths remain naturally closed, and no lip movement is generated."
     try:
         pixverse = PixVerseClient()
         image_id = await pixverse.upload_image(image_bytes=path.read_bytes(), filename=path.name, content_type="image/png")
-        job_id = await pixverse.generate_from_image(image_id, str(scene.get("motion_prompt") or ""), duration=5, quality="720p", model="v6", negative_prompt=str(scene.get("negative_prompt") or ""))
+        job_id = await pixverse.generate_from_image(image_id, motion_prompt, duration=5, quality="720p", model="v6", negative_prompt=str(scene.get("negative_prompt") or ""))
     except PixVerseError as exc:
         raise HTTPException(502, str(exc)) from exc
-    keyframe = update_keyframe_animation(ROOT, customer_id, concept_id, payload.scene_index, {"provider": "pixverse", "image_id": image_id, "job_id": str(job_id), "status": "processing", "generation_mode": "image_to_video", "duration_seconds": 5})
+    keyframe = update_keyframe_animation(ROOT, customer_id, concept_id, payload.scene_index, {
+        "provider": "pixverse", "image_id": image_id, "job_id": str(job_id),
+        "base_job_id": str(job_id), "status": "processing", "generation_mode": "image_to_video",
+        "duration_seconds": 5, "speech_mode": speech_mode, "scene_narration": narration,
+        "lip_sync_pending": speech_mode == VISIBLE_DIALOGUE and bool(narration), "lip_sync_applied": False,
+    })
     return {"keyframe": keyframe, "job_id": str(job_id), "status": "processing"}
 
 
@@ -3211,6 +3224,24 @@ async def autopilot_keyframe_animation_status(request: Request, concept_id: str,
         raise HTTPException(502, str(exc)) from exc
     status = str(result.get("status") or "processing")
     provider_video_url = str(result.get("url") or "")
+    if status == "complete" and animation.get("lip_sync_pending") and not animation.get("lip_sync_applied"):
+        try:
+            lip_sync_job_id = await PixVerseClient().generate_lip_sync(
+                int(animation.get("base_job_id") or job_id),
+                str(animation.get("scene_narration") or ""),
+            )
+        except (PixVerseError, ValueError) as exc:
+            raise HTTPException(502, f"Visible speech could not be synchronized: {exc}") from exc
+        animation = {
+            **animation, "job_id": str(lip_sync_job_id), "status": "processing",
+            "provider_video_url": "", "video_url": "", "lip_sync_pending": False,
+            "lip_sync_applied": True, "generation_mode": "image_to_video_lip_sync",
+        }
+        keyframe = update_keyframe_animation(ROOT, customer_id, concept_id, scene_index, animation)
+        return {
+            "status": "processing", "stage": "Synchronizing visible speech", "video_url": "",
+            "error": "", "job_id": str(lip_sync_job_id), "keyframe": keyframe,
+        }
     video_url = f"/api/autopilot/concepts/{concept_id}/animations/{scene_index}/video" if provider_video_url else ""
     keyframe = update_keyframe_animation(ROOT, customer_id, concept_id, scene_index, {
         **animation, "status": status, "video_url": video_url, "provider_video_url": provider_video_url,
@@ -3294,13 +3325,25 @@ async def _finalize_autopilot_concept(customer_id: str, concept_id: str, payload
             except MediaFinisherError as exc:
                 temporary.unlink(missing_ok=True)
                 raise HTTPException(502, str(exc)) from exc
-        clips.append(clip_path)
+        speech_mode = str(animation.get("speech_mode") or scene_speech_mode(storyboard[scene_index]))
+        narration = str(animation.get("scene_narration") or scene_narration(storyboard[scene_index]))
+        if speech_mode == VISIBLE_DIALOGUE and narration and not animation.get("lip_sync_applied"):
+            raise HTTPException(409, f"Scene {scene_index + 1} has visible dialogue but is not lip-synced. Re-render this scene before finalizing.")
+        normalized_path = clip_root / f"scene-{scene_index}-{job_id}-audio.mp4"
+        if not normalized_path.is_file():
+            try:
+                await prepare_scene_audio(
+                    clip_path, normalized_path, narration=narration,
+                    preserve_existing_audio=speech_mode == VISIBLE_DIALOGUE and bool(animation.get("lip_sync_applied")),
+                    duration=float(animation.get("duration_seconds") or 5),
+                )
+            except MediaFinisherError as exc:
+                normalized_path.unlink(missing_ok=True)
+                raise HTTPException(502, str(exc)) from exc
+        clips.append(normalized_path)
         job_ids.append(job_id)
-    narration = " ".join(
-        " ".join(str(scene.get("narration") or scene.get("on_screen_text") or "").split())
-        for scene in storyboard
-    ).strip() or " ".join((payload.caption or payload.title or "Viralizer video").split())
-    signature = hashlib.sha256(("branded-speech-v1|" + "|".join(job_ids) + "|" + narration).encode()).hexdigest()[:32]
+    narration = ""
+    signature = hashlib.sha256(("scene-audio-v2|" + "|".join(job_ids)).encode()).hexdigest()[:32]
     filename = f"viralizer-autopilot-{signature}.mp4"
     output_root = Path(os.getenv("APP_DATA_DIR", str(ROOT / "data"))) / "finished_videos"
     output_root.mkdir(parents=True, exist_ok=True)
@@ -3762,11 +3805,7 @@ async def _ensure_autopilot_finished_video(filename: str) -> Path | None:
         versions = keyframes.get(str(scene_index)) or []
         animations.append((versions[-1].get("animation") or {}) if versions else {})
     job_ids = [str(item.get("job_id") or "") for item in animations]
-    narration = " ".join(
-        " ".join(str(scene.get("narration") or scene.get("on_screen_text") or "").split())
-        for scene in storyboard
-    ).strip() or " ".join(str((concept or {}).get("content", {}).get("narrative") or (concept or {}).get("content", {}).get("title") or "Viralizer video").split())
-    expected = f"viralizer-autopilot-{hashlib.sha256(('branded-speech-v1|' + '|'.join(job_ids) + '|' + narration).encode()).hexdigest()[:32]}.mp4"
+    expected = f"viralizer-autopilot-{hashlib.sha256(('scene-audio-v2|' + '|'.join(job_ids)).encode()).hexdigest()[:32]}.mp4"
     eligible = 1 <= len(storyboard) <= 60 and filename == expected and all(
         item.get("status") == "complete" and str(item.get("provider_video_url") or "").startswith("https://")
         for item in animations
@@ -3788,7 +3827,18 @@ async def _ensure_autopilot_finished_video(filename: str) -> Path | None:
                 temporary = clip.with_suffix(".part")
                 await download_provider_media(str(item["provider_video_url"]), temporary)
                 temporary.replace(clip)
-            clips.append(clip)
+            mode = str(item.get("speech_mode") or scene_speech_mode(storyboard[scene_index]))
+            narration = str(item.get("scene_narration") or scene_narration(storyboard[scene_index]))
+            if mode == VISIBLE_DIALOGUE and narration and not item.get("lip_sync_applied"):
+                return None
+            normalized = clip_root / f"scene-{scene_index}-{job_ids[scene_index]}-audio.mp4"
+            if not normalized.is_file():
+                await prepare_scene_audio(
+                    clip, normalized, narration=narration,
+                    preserve_existing_audio=mode == VISIBLE_DIALOGUE and bool(item.get("lip_sync_applied")),
+                    duration=float(item.get("duration_seconds") or 5),
+                )
+            clips.append(normalized)
         concat_file = clip_root / "concat.txt"
         concat_file.write_text("".join(f"file '{clip.as_posix()}'\n" for clip in clips), encoding="utf-8")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -3801,7 +3851,7 @@ async def _ensure_autopilot_finished_video(filename: str) -> Path | None:
             raw_path.unlink(missing_ok=True)
             return None
         branded = await finish_video(
-            "", narration, "coral", b"", overlay_text="#Viralizer.ai",
+            "", "", "coral", b"", overlay_text="#Viralizer.ai",
             overlay_position="bottom-center", source_path=raw_path, append_outro=False,
         )
         shutil.move(str(branded), str(path))

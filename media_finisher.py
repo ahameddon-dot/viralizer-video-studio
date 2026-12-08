@@ -96,6 +96,44 @@ async def _speech(text, voice, path, instructions=None):
                     raise MediaFinisherError(f"Could not connect to the speech service: {exc}") from exc
     raise MediaFinisherError("OpenAI could not generate the narration.") from last_error
 
+
+async def prepare_scene_audio(
+    source: Path,
+    output: Path,
+    *,
+    narration: str = "",
+    preserve_existing_audio: bool = False,
+    voice: str = "coral",
+    duration: float = 5.0,
+) -> None:
+    """Normalize one scene and give it exactly one correctly timed audio stream."""
+    if not shutil.which("ffmpeg"):
+        raise MediaFinisherError("FFmpeg is not installed on the server.")
+    with tempfile.TemporaryDirectory(prefix="viralizer-scene-audio-") as name:
+        temp = Path(name)
+        audio = None
+        if narration.strip() and not preserve_existing_audio:
+            audio = temp / "speech.mp3"
+            await _speech(
+                narration.strip(), voice, audio,
+                instructions=f"Deliver this line naturally within {max(1, duration):g} seconds. Do not announce scene numbers or production notes.",
+            )
+        cmd = ["ffmpeg", "-y", "-threads", "1", "-i", str(source)]
+        if preserve_existing_audio:
+            cmd += ["-map", "0:v:0", "-map", "0:a:0", "-t", str(duration)]
+        elif audio:
+            cmd += ["-i", str(audio), "-map", "0:v:0", "-map", "1:a:0", "-af", "apad", "-shortest"]
+        else:
+            cmd += ["-f", "lavfi", "-t", str(duration), "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v:0", "-map", "1:a:0", "-shortest"]
+        cmd += [
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-r", "30", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            "-movflags", "+faststart", str(output),
+        ]
+        completed = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True)
+        if completed.returncode or not output.is_file():
+            raise MediaFinisherError("Could not prepare synchronized scene audio.")
+
 def _escape_drawtext(value):
     return (value.replace("\\", "\\\\")
                  .replace(":", "\\:")
