@@ -3178,7 +3178,7 @@ async def animate_autopilot_keyframe(request: Request, concept_id: str, payload:
     if not path.is_file():
         raise HTTPException(404, "Keyframe image file was not found.")
     scene = scenes[payload.scene_index]
-    speech_mode = scene_speech_mode(scene)
+    speech_mode = scene_speech_mode(scene, concept.get("content") or {})
     narration = scene_narration(scene)
     motion_prompt = str(scene.get("motion_prompt") or "")
     if speech_mode == VISIBLE_DIALOGUE and narration:
@@ -3325,7 +3325,7 @@ async def _finalize_autopilot_concept(customer_id: str, concept_id: str, payload
             except MediaFinisherError as exc:
                 temporary.unlink(missing_ok=True)
                 raise HTTPException(502, str(exc)) from exc
-        speech_mode = str(animation.get("speech_mode") or scene_speech_mode(storyboard[scene_index]))
+        speech_mode = str(animation.get("speech_mode") or scene_speech_mode(storyboard[scene_index], concept.get("content") or {}))
         narration = str(animation.get("scene_narration") or scene_narration(storyboard[scene_index]))
         if speech_mode == VISIBLE_DIALOGUE and narration and not animation.get("lip_sync_applied"):
             raise HTTPException(409, f"Scene {scene_index + 1} has visible dialogue but is not lip-synced. Re-render this scene before finalizing.")
@@ -3827,7 +3827,7 @@ async def _ensure_autopilot_finished_video(filename: str) -> Path | None:
                 temporary = clip.with_suffix(".part")
                 await download_provider_media(str(item["provider_video_url"]), temporary)
                 temporary.replace(clip)
-            mode = str(item.get("speech_mode") or scene_speech_mode(storyboard[scene_index]))
+            mode = str(item.get("speech_mode") or scene_speech_mode(storyboard[scene_index], (concept or {}).get("content") or {}))
             narration = str(item.get("scene_narration") or scene_narration(storyboard[scene_index]))
             if mode == VISIBLE_DIALOGUE and narration and not item.get("lip_sync_applied"):
                 return None

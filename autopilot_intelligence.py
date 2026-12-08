@@ -297,6 +297,13 @@ def _concepts(opportunity: dict[str, Any], brand: dict[str, Any], platform: str,
     source = _load(opportunity.get("source_json"), {})
     source_evidence = " ".join(str(source.get(key) or "").strip() for key in ("reference_description", "summary", "why_it_matters") if source.get(key)).strip()
     evidence_lock = f" Source-grounding evidence: {source_evidence[:700]}. Do not invent details beyond it." if source_evidence else ""
+    approved_direction = f"{title} {source_evidence}".casefold()
+    visible_dialogue = any(cue in approved_direction for cue in (
+        "speaks directly to camera", "speak directly to camera",
+        "talks directly to camera", "talk directly to camera",
+        "character speaks", "presenter speaks", "chef speaks",
+        "host speaks", "speaking on camera", "on-camera dialogue",
+    ))
     profile = brand.get("profile", {})
     audience = (profile.get("audiences") or ["your audience"])[0]
     tone = ", ".join((profile.get("voice") or ["clear", "credible"])[:2])
@@ -319,6 +326,7 @@ def _concepts(opportunity: dict[str, Any], brand: dict[str, Any], platform: str,
         return entertainment_visuals.get(purpose, default) if entertainment_topic else default
     def scene(start: int, end: int, purpose: str, narration: str, visual: str, motion: str) -> dict[str, Any]:
         return {"start": start, "end": end, "purpose": purpose, "narration": narration,
+                "speech_mode": "visible_dialogue" if visible_dialogue else "voice_over",
                 "on_screen_text": narration[:60],
                 "keyframe_prompt": f"Vertical 9:16 premium live-action cinematic film still for an explanatory video about {title}; this is a filmable moment already in physical action, never a poster or designed graphic. {treatment(purpose, visual)}. Create strong foreground, midground and background separation, motivated practical lighting, volumetric depth, realistic materials, lens character and room for continued motion. Brand tone: {tone}.{evidence_lock} One immediately readable focal action, copyright-safe original production design, consistent identity and color palette.",
                 "negative_prompt": "No poster, infographic, title card, collage, split panels, diagrams, icons, generated text, typography, captions, logos, watermarks, UI, readable documents, distorted hands, duplicate people, invented statistics, unsupported claims, recognizable copyrighted characters, costumes, props or franchise artwork.",

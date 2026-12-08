@@ -15,7 +15,16 @@ def scene_narration(scene: dict[str, Any]) -> str:
     return ""
 
 
-def scene_speech_mode(scene: dict[str, Any]) -> str:
+def _speech_intent_text(value: Any) -> str:
+    """Flatten the small concept/scene payload into text for intent recovery."""
+    if isinstance(value, dict):
+        return " ".join(_speech_intent_text(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return " ".join(_speech_intent_text(item) for item in value)
+    return str(value or "")
+
+
+def scene_speech_mode(scene: dict[str, Any], context: Any = None) -> str:
     """Classify speech without treating every narrated shot as lip-synced dialogue."""
     narration = scene_narration(scene)
     if not narration:
@@ -44,4 +53,18 @@ def scene_speech_mode(scene: dict[str, Any]) -> str:
         "addresses the camera", "delivers the line", "says the line", "visible dialogue",
         "mouth sync", "lip sync", "lip-sync", "on-camera host", "on camera host",
     )
-    return VISIBLE_DIALOGUE if any(cue in visual for cue in visible_speech_cues) else VOICE_OVER
+    if any(cue in visual for cue in visible_speech_cues):
+        return VISIBLE_DIALOGUE
+
+    # Storyboard generation can paraphrase a direct-to-camera request into a
+    # generic scene description and leave only `narration` on the scene.  Keep
+    # the approved production intent as a fallback so that the animation path
+    # does not silently turn visible dialogue into an off-screen narrator.
+    intent = _speech_intent_text(context).lower()
+    direct_speech_cues = visible_speech_cues + (
+        "speaks directly to camera", "speak directly to camera",
+        "talks directly to camera", "talk directly to camera",
+        "character speaks", "presenter speaks", "chef speaks",
+        "host speaks", "speaking on camera", "on-camera dialogue",
+    )
+    return VISIBLE_DIALOGUE if any(cue in intent for cue in direct_speech_cues) else VOICE_OVER
