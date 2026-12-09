@@ -17,7 +17,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         "idea": {"type": "string", "minLength": 3, "maxLength": 500, "description": "The customer's own video idea, copied without requiring a trend or opportunity ID."},
         "goal": {"type": "string", "maxLength": 300},
         "platform": {"type": "string", "enum": ["instagram", "youtube", "tiktok", "linkedin"]},
-        "narration_mode": {"type": "string", "enum": ["ai", "custom", "none"]},
+        "narration_mode": {"type": "string", "enum": ["ai", "character", "custom", "none"]},
         "narration_text": {"type": "string", "maxLength": 4000},
         "visual_style": {"type": "string", "maxLength": 80},
         "aspect_ratio": {"type": "string", "enum": ["9:16", "16:9", "1:1"]},

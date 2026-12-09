@@ -381,6 +381,7 @@ def apply_creative_brief(root: Path, customer_id: str, concepts: list[dict[str, 
     style = " ".join(str(brief.get("visual_style") or "").split())[:80]
     aspect = " ".join(str(brief.get("aspect_ratio") or "").split())[:12]
     narration_mode = str(brief.get("narration_mode") or "ai")
+    speech_delivery = str(brief.get("speech_delivery") or "")
     narration_text = " ".join(str(brief.get("narration_text") or "").split())[:4000]
     with _connect(root) as db:
         for item in concepts:
@@ -397,12 +398,21 @@ def apply_creative_brief(root: Path, customer_id: str, concepts: list[dict[str, 
                 elif custom_lines:
                     scene["narration"] = custom_lines[index]
                     scene["on_screen_text"] = custom_lines[index][:60]
+                if speech_delivery == "character":
+                    scene["speech_mode"] = "visible_dialogue"
+                    scene["lip_sync"] = True
+                elif speech_delivery == "narrator":
+                    scene["speech_mode"] = "voice_over"
+                    scene["lip_sync"] = False
+                elif speech_delivery == "none":
+                    scene["speech_mode"] = "silence"
+                    scene["lip_sync"] = False
                 if style or aspect:
                     prefix = ", ".join(value for value in (f"{aspect} format" if aspect else "", f"{style} visual style" if style else "") if value)
                     scene["keyframe_prompt"] = f"{prefix}. {scene.get('keyframe_prompt') or ''}".strip(". ")
             content["creative_brief"] = {
                 "narration_mode": narration_mode, "narration_text": narration_text,
-                "visual_style": style, "aspect_ratio": aspect,
+                "visual_style": style, "aspect_ratio": aspect, "speech_delivery": speech_delivery,
             }
             db.execute("UPDATE autopilot_creative_concepts SET content_json=?,updated_at=? WHERE id=? AND customer_id=?",
                        (_json(content), int(time.time()), item["id"], customer_id))

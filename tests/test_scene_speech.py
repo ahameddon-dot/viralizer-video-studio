@@ -1,9 +1,29 @@
 import unittest
 
-from scene_speech import SILENCE, VISIBLE_DIALOGUE, VOICE_OVER, scene_narration, scene_speech_mode
+from scene_speech import SILENCE, VISIBLE_DIALOGUE, VOICE_OVER, content_subject_from_idea, explicit_dialogue_from_idea, scene_narration, scene_speech_mode
 
 
 class SceneSpeechTests(unittest.TestCase):
+    def test_production_controls_are_not_part_of_the_spoken_subject(self):
+        idea = "Masala dosa with coconut chutney.\nThe user's explicit requested format and source type override defaults.\nSPEECH MODE LOCK: MAIN CHARACTER SPEAKS."
+        self.assertEqual(content_subject_from_idea(idea), "Masala dosa with coconut chutney")
+
+    def test_explicit_character_dialogue_is_not_rewritten_as_scene_description(self):
+        idea = (
+            "A chef speaks directly to camera. He says: Fresh ingredients make simple food unforgettable. "
+            "Cook with care, serve it hot, and share every bite with someone you love. "
+            "Keep the camera locked on his face; no narration-only shots."
+        )
+        self.assertEqual(
+            "Fresh ingredients make simple food unforgettable. Cook with care, serve it hot, and share every bite with someone you love.",
+            explicit_dialogue_from_idea(idea),
+        )
+
+    def test_quoted_dialogue_is_preserved_verbatim(self):
+        self.assertEqual(
+            "This is exactly what I say.",
+            explicit_dialogue_from_idea('The presenter says: “This is exactly what I say.” Use a warm kitchen.'),
+        )
     def test_explicit_visible_dialogue_is_lip_synced(self):
         scene = {"dialogue": "Welcome to the kitchen.", "speech_mode": "on camera"}
         self.assertEqual(scene_narration(scene), "Welcome to the kitchen.")

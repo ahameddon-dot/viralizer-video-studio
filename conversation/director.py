@@ -173,6 +173,8 @@ def _parse_narration(text: str) -> tuple[str, str]:
     clean = " ".join((text or "").split())
     if re.search(r"\b(no|without)\s+(voice|voiceover|narration)\b", clean, re.I):
         return "none", ""
+    if re.search(r"\b(?:main\s+)?(?:character|chef|host|presenter|person|avatar)\s+(?:speaks?|talks?|explains?|presents?)\b|\bspeaks?\s+(?:directly\s+)?to\s+(?:the\s+)?camera\b", clean, re.I):
+        return "character", ""
     if re.search(r"\b(write|create|generate|suggest|you decide|ai)\b.*\b(narration|voiceover|script)\b|\bnarration for me\b", clean, re.I):
         return "ai", ""
     match = re.search(r"(?:my\s+)?(?:narration|voiceover|script)\s*[:\-]\s*(.+)", clean, re.I)

@@ -22,6 +22,7 @@ from conversation.store import append_message, attach_project, complete_tool_exe
 from conversation.tool_contracts import TOOL_DESCRIPTIONS, TOOL_SCHEMAS
 from hybrid_project_state import ensure_autopilot_project, get_project_context, revise_storyboard_scene
 from storyboard_plan import scene_patch
+from scene_speech import content_subject_from_idea, explicit_dialogue_from_idea
 from mcp_outline_client import MCPOutlineError, get_hot_topics_from_mcp
 from creatorthon_store import get_cached_category_topics, list_cached_category_topics
 from global_sources import build_category_discovery_queries, discover_category_topics, discover_global_sources
@@ -173,6 +174,38 @@ def _revise_storyboard(root: Path, customer_id: str, arguments: dict[str, Any], 
             "project": {"id": project["id"], "revision": revision}}
 
 
+async def _character_dialogue(subject: str, duration_seconds: int) -> str:
+    """Write only what the visible character says; fail safely to clean topical copy."""
+    seconds = max(5, min(300, int(duration_seconds or 15)))
+    target_words = max(8, min(520, round(seconds * 2.1)))
+    fallback = f"Let me show you {subject}. Here is what makes it useful, how it works, and the detail that matters most."
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        return " ".join(fallback.split()[:target_words])
+    model = os.getenv("OPENAI_CONVERSATION_MODEL", "").strip() or os.getenv("OPENAI_MODEL", "").strip() or "gpt-4.1-mini"
+    instructions = (
+        "Write spoken dialogue for the visible main character of a short social video. "
+        f"The subject is: {subject}. Write about {target_words} words for {seconds} seconds. "
+        "Use natural first-person presenter language grounded only in that subject. Return only the words to speak. "
+        "Never mention a video, scene, screen, character, creator, storyboard, prompt, camera, duration, or production. "
+        "Do not add a speaker label, quotation marks, stage directions, or unsupported claims."
+    )
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as http:
+            response = await http.post(
+                "https://api.openai.com/v1/responses",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={"model": model, "instructions": instructions, "input": subject, "max_output_tokens": max(80, target_words * 3)},
+            )
+        if response.status_code >= 400:
+            return " ".join(fallback.split()[:target_words])
+        spoken = " ".join(_output_text(response.json()).strip(' \"“”').split())
+        forbidden = re.search(r"\b(?:this video|scene \d|on screen|the character|storyboard|prompt|camera|created video)\b", spoken, re.I)
+        return " ".join((fallback if not spoken or forbidden else spoken).split()[:max(target_words + 8, 16)])
+    except (httpx.HTTPError, ValueError, TypeError):
+        return " ".join(fallback.split()[:target_words])
+
+
 async def _execute(root: Path, customer_id: str, name: str, arguments: dict[str, Any], conversation_id: str = "", actor_id: str = "") -> Any:
     if name == "get_brand_profile":
         return get_brand_profile(root, customer_id)
@@ -278,7 +311,8 @@ async def _execute(root: Path, customer_id: str, name: str, arguments: dict[str,
         archive_other_opportunities(root, customer_id, [str(item["id"]) for item in opportunities])
         return {"opportunities": opportunities}
     if name == "create_from_idea":
-        idea = " ".join(str(arguments.get("idea") or "").split())[:500]
+        raw_idea = str(arguments.get("idea") or "")
+        idea = content_subject_from_idea(raw_idea)
         if len(idea) < 3:
             raise ValueError("Tell me the video idea you want to create.")
         ranked = rank_opportunities(root, customer_id, {"topics": [{
@@ -294,9 +328,23 @@ async def _execute(root: Path, customer_id: str, name: str, arguments: dict[str,
             "opportunity_id": opportunity["id"], "platform": arguments.get("platform") or "instagram",
             "goal": arguments.get("cta") or "", "duration_seconds": arguments.get("duration_seconds") or 15,
         })
+        explicit_dialogue = explicit_dialogue_from_idea(raw_idea)
+        requested_mode = str(arguments.get("narration_mode") or "ai")
+        character_requested = requested_mode == "character" or bool(re.search(
+            r"SPEECH MODE LOCK:\s*(?:MAIN CHARACTER SPEAKS|EXACT ON-CAMERA DIALOGUE)|"
+            r"\b(?:main character|character|chef|host|presenter|person|avatar)\s+(?:speaks?|talks?|explains?|presents?)\b|"
+            r"\bspeaks? (?:directly )?to (?:the )?camera\b", raw_idea, re.I,
+        ))
+        generated_dialogue = ""
+        if character_requested and not explicit_dialogue:
+            generated_dialogue = await _character_dialogue(idea, int(arguments.get("duration_seconds") or 15))
+        effective_mode = "custom" if explicit_dialogue or generated_dialogue else requested_mode
         concepts = apply_creative_brief(root, customer_id, concepts, {
-            "narration_mode": arguments.get("narration_mode") or "ai",
-            "narration_text": arguments.get("narration_text") or "",
+            # A literal "He says:" line is the customer's script. Never let
+            # the model turn it into scene description or generic narration.
+            "narration_mode": effective_mode,
+            "narration_text": explicit_dialogue or generated_dialogue or arguments.get("narration_text") or "",
+            "speech_delivery": "character" if character_requested or explicit_dialogue else ("none" if effective_mode == "none" else "narrator"),
             "visual_style": arguments.get("visual_style") or "",
             "aspect_ratio": arguments.get("aspect_ratio") or "9:16",
         })
@@ -511,6 +559,7 @@ async def respond(root: Path, customer_id: str, conversation_id: str, actor_id: 
                     "provider": "viralizer_workflow", "suggestions": suggestions}
         call_id = f"idea_{uuid.uuid4().hex}"
         narration = (directed_state.narration_text if directed_state.narration_mode == "custom"
+                     else "The visible main character speaks natural topic-grounded dialogue with accurate lip sync and no narrator" if directed_state.narration_mode == "character"
                      else "Write narration according to the content" if directed_state.narration_mode == "ai"
                      else "No narration or voiceover")
         creative_goal = (f"Narration: {narration}. Visual style: {directed_state.visual_style}. "

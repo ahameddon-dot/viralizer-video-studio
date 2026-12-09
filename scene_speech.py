@@ -7,6 +7,43 @@ VOICE_OVER = "voice_over"
 SILENCE = "silence"
 
 
+def content_subject_from_idea(idea: str) -> str:
+    """Keep production controls out of the title and spoken copy."""
+    text = str(idea or "").strip()
+    controls = (
+        "The user's explicit requested format", "SPEECH MODE LOCK:",
+        "Approved concept:", "Output:", "FORMAT LOCK:", "SOURCE LOCK:",
+    )
+    cut = min((text.find(marker) for marker in controls if text.find(marker) >= 0), default=len(text))
+    subject = " ".join(text[:cut].split()).strip(" .:-")
+    return (subject or "the requested topic")[:500]
+
+
+def explicit_dialogue_from_idea(idea: str) -> str:
+    """Return the customer's literal on-camera line instead of paraphrasing it."""
+    text = " ".join(str(idea or "").split())
+    quoted = re.search(
+        r"\b(?:says?|say|speaks?|dialogue)\s*:\s*[\"“‘'](.+?)[\"”’']",
+        text, re.I,
+    )
+    if quoted:
+        return quoted.group(1).strip()
+    match = re.search(r"\b(?:he|she|they|character|chef|host|presenter)\s+says?\s*:\s*(.+)$", text, re.I)
+    if not match:
+        return ""
+    spoken = match.group(1).strip()
+    # Unquoted prompts often append camera directions after the requested
+    # sentence. Production directions are never words for TTS or lip sync.
+    stop = re.search(
+        r"\s+(?:keep\s+the\s+camera|camera\s+(?:must|should)|no\s+narration|"
+        r"do\s+not|don't|avoid|visual\s+style|shot\s+direction|aspect\s+ratio)\b",
+        spoken, re.I,
+    )
+    if stop:
+        spoken = spoken[:stop.start()].strip()
+    return spoken.strip(" \"“”‘’'")
+
+
 def scene_narration(scene: dict[str, Any]) -> str:
     for key in ("dialogue", "narration", "spoken_text"):
         value = re.sub(r"\s+", " ", str(scene.get(key) or "")).strip()
