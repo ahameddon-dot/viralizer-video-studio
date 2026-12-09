@@ -1,6 +1,6 @@
 import unittest
 
-from scene_speech import SILENCE, VISIBLE_DIALOGUE, VOICE_OVER, content_subject_from_idea, explicit_dialogue_from_idea, scene_narration, scene_speech_mode
+from scene_speech import SILENCE, VISIBLE_DIALOGUE, VOICE_OVER, content_subject_from_idea, explicit_dialogue_from_idea, scene_narration, scene_speech_mode, visible_speaker_id
 
 
 class SceneSpeechTests(unittest.TestCase):
@@ -23,6 +23,17 @@ class SceneSpeechTests(unittest.TestCase):
         self.assertEqual(
             "This is exactly what I say.",
             explicit_dialogue_from_idea('The presenter says: “This is exactly what I say.” Use a warm kitchen.'),
+        )
+
+    def test_natural_speech_prompt_extracts_only_the_words_to_speak(self):
+        idea = (
+            "A friendly South Indian chef looks into the camera and speaks naturally: "
+            "Masala dosa gets its flavor from a crisp fermented crepe, spiced potato filling, "
+            "coconut chutney, and hot sambar. Accurate mouth movement and lip sync."
+        )
+        self.assertEqual(
+            "Masala dosa gets its flavor from a crisp fermented crepe, spiced potato filling, coconut chutney, and hot sambar.",
+            explicit_dialogue_from_idea(idea),
         )
     def test_explicit_visible_dialogue_is_lip_synced(self):
         scene = {"dialogue": "Welcome to the kitchen.", "speech_mode": "on camera"}
@@ -66,6 +77,12 @@ class SceneSpeechTests(unittest.TestCase):
         }
         concept = {"direction": "The presenter speaks directly to camera in other scenes."}
         self.assertEqual(scene_speech_mode(scene, concept), VOICE_OVER)
+
+    def test_visible_male_chef_gets_deterministic_male_voice(self):
+        self.assertEqual(visible_speaker_id({"visual": "A male chef speaks to camera."}), "4")
+
+    def test_visible_female_presenter_gets_deterministic_female_voice(self):
+        self.assertEqual(visible_speaker_id({"visual": "A female presenter speaks to camera."}), "1")
 
 
 if __name__ == "__main__":

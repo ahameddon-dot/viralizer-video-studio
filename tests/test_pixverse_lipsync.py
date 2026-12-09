@@ -26,10 +26,17 @@ class PixVerseLipSyncTests(unittest.TestCase):
             "video/lip_sync/generate",
             {
                 "source_video_id": 17,
-                "lip_sync_tts_speaker_id": "auto",
+                "lip_sync_tts_speaker_id": "4",
                 "lip_sync_tts_content": "Hello world",
             },
         )
+
+    def test_lip_sync_honors_explicit_speaker(self):
+        client = PixVerseClient(api_key="test")
+        client._post_generation = AsyncMock(return_value={"video_id": 43})
+        asyncio.run(client.generate_lip_sync(18, "Welcome", speaker_id="1"))
+        payload = client._post_generation.await_args.args[1]
+        self.assertEqual(payload["lip_sync_tts_speaker_id"], "1")
 
 
 if __name__ == "__main__":

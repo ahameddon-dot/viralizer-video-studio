@@ -42,7 +42,7 @@ from video_providers import (
     video_status as provider_video_status,
 )
 from media_finisher import MediaFinisherError, _download as download_provider_media, finish_video, prepare_scene_audio
-from scene_speech import VISIBLE_DIALOGUE, scene_narration, scene_speech_mode
+from scene_speech import VISIBLE_DIALOGUE, scene_narration, scene_speech_mode, visible_speaker_id
 from saved_videos import SavedVideoError, list_saved_videos, save_video
 from long_video import start as start_long_video, status as long_video_status
 from production_controller import prepare_production, record_production
@@ -3183,12 +3183,14 @@ async def animate_autopilot_keyframe(request: Request, concept_id: str, payload:
     scene = scenes[payload.scene_index]
     speech_mode = scene_speech_mode(scene, concept.get("content") or {})
     narration = scene_narration(scene)
+    speaker_id = visible_speaker_id(scene, concept.get("content") or {}) if speech_mode == VISIBLE_DIALOGUE else ""
     animation_input_signature = hashlib.sha256(json.dumps({
         "keyframe_sha256": str(latest.get("sha256") or ""),
         "motion_prompt": str(scene.get("motion_prompt") or ""),
         "negative_prompt": str(scene.get("negative_prompt") or ""),
         "speech_mode": speech_mode,
         "narration": narration,
+        "speaker_id": speaker_id,
     }, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
     if (existing_animation.get("job_id") and
             str(existing_animation.get("status") or "") in {"queued", "processing", "complete", "succeeded"} and
@@ -3214,6 +3216,7 @@ async def animate_autopilot_keyframe(request: Request, concept_id: str, payload:
         "provider": "pixverse", "image_id": image_id, "job_id": str(job_id),
         "base_job_id": str(job_id), "status": "processing", "generation_mode": "image_to_video",
         "duration_seconds": 5, "speech_mode": speech_mode, "scene_narration": narration,
+        "speaker_id": speaker_id,
         "input_signature": animation_input_signature, "keyframe_sha256": str(latest.get("sha256") or ""),
         "lip_sync_pending": speech_mode == VISIBLE_DIALOGUE and bool(narration), "lip_sync_applied": False,
     })
@@ -3249,6 +3252,7 @@ async def autopilot_keyframe_animation_status(request: Request, concept_id: str,
             lip_sync_job_id = await PixVerseClient().generate_lip_sync(
                 int(animation.get("base_job_id") or job_id),
                 str(animation.get("scene_narration") or ""),
+                speaker_id=str(animation.get("speaker_id") or "4"),
             )
         except (PixVerseError, ValueError) as exc:
             raise HTTPException(502, f"Visible speech could not be synchronized: {exc}") from exc
@@ -3329,6 +3333,7 @@ async def _finalize_autopilot_concept(customer_id: str, concept_id: str, payload
     job_ids: list[str] = []
     for scene_index in range(len(storyboard)):
         versions = (concept["content"].get("keyframes") or {}).get(str(scene_index)) or []
+        latest = versions[-1] if versions else {}
         if versions and versions[-1].get("stale"):
             raise HTTPException(409, f"Scene {scene_index + 1} was edited after its image was made. Regenerate its image and clip first.")
         animation = (versions[-1].get("animation") or {}) if versions else {}
@@ -3347,12 +3352,14 @@ async def _finalize_autopilot_concept(customer_id: str, concept_id: str, payload
                 raise HTTPException(502, str(exc)) from exc
         speech_mode = str(animation.get("speech_mode") or scene_speech_mode(storyboard[scene_index], concept.get("content") or {}))
         narration = str(animation.get("scene_narration") or scene_narration(storyboard[scene_index]))
+        speaker_id = str(animation.get("speaker_id") or visible_speaker_id(storyboard[scene_index], concept.get("content") or {})) if speech_mode == VISIBLE_DIALOGUE else ""
         expected_signature = hashlib.sha256(json.dumps({
             "keyframe_sha256": str(latest.get("sha256") or ""),
             "motion_prompt": str(storyboard[scene_index].get("motion_prompt") or ""),
             "negative_prompt": str(storyboard[scene_index].get("negative_prompt") or ""),
             "speech_mode": speech_mode,
             "narration": narration,
+            "speaker_id": speaker_id,
         }, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         if str(animation.get("input_signature") or "") != expected_signature:
             raise HTTPException(409, f"Scene {scene_index + 1} does not match the current image and speech. Re-render this scene before finalizing.")

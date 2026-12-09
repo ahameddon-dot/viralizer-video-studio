@@ -418,14 +418,17 @@ class PixVerseClient:
         source_video_id: int,
         text: str,
         *,
-        speaker_id: str = "auto",
+        speaker_id: str = "4",
     ) -> int:
         content = re.sub(r"\s+", " ", str(text or "")).strip()
         if not content:
             raise PixVerseError("Lip-sync speech cannot be empty.")
         payload = {
             "source_video_id": int(source_video_id),
-            "lip_sync_tts_speaker_id": speaker_id or "auto",
+            # Never use PixVerse's random `auto` voice for a visible speaker.
+            # Voice 4 is the provider's English-capable male preset; callers
+            # may explicitly override it for a different approved character.
+            "lip_sync_tts_speaker_id": speaker_id or "4",
             "lip_sync_tts_content": content[:200],
         }
         result = await self._post_generation("video/lip_sync/generate", payload)

@@ -7,6 +7,17 @@ VOICE_OVER = "voice_over"
 SILENCE = "silence"
 
 
+def visible_speaker_id(scene: dict[str, Any], context: Any = None) -> str:
+    """Choose a deterministic PixVerse voice that matches explicit character gender."""
+    evidence = f"{_speech_intent_text(scene)} {_speech_intent_text(context)}".lower()
+    if re.search(r"\b(?:female|woman|girl|she|her|mother|waitress|actress)\b", evidence):
+        return "1"
+    # PixVerse voice 4 is its English-capable male preset. Male is also the
+    # deterministic fallback; `auto` can randomly turn the same character into
+    # a different voice between scenes.
+    return "4"
+
+
 def content_subject_from_idea(idea: str) -> str:
     """Keep production controls out of the title and spoken copy."""
     text = str(idea or "").strip()
@@ -23,19 +34,26 @@ def explicit_dialogue_from_idea(idea: str) -> str:
     """Return the customer's literal on-camera line instead of paraphrasing it."""
     text = " ".join(str(idea or "").split())
     quoted = re.search(
-        r"\b(?:says?|say|speaks?|dialogue)\s*:\s*[\"“‘'](.+?)[\"”’']",
+        r"\b(?:says?|say|speaks?(?:\s+naturally)?|dialogue)\s*:\s*[\"“‘'](.+?)[\"”’']",
         text, re.I,
     )
     if quoted:
         return quoted.group(1).strip()
-    match = re.search(r"\b(?:he|she|they|character|chef|host|presenter)\s+says?\s*:\s*(.+)$", text, re.I)
+    match = re.search(
+        r"\b(?:he|she|they|character|chef|host|presenter)\s+"
+        r"(?:says?|speaks?(?:\s+naturally)?)\s*:\s*(.+)$",
+        text, re.I,
+    )
+    if not match:
+        match = re.search(r"\b(?:says?|speaks?(?:\s+naturally)?)\s*:\s*(.+)$", text, re.I)
     if not match:
         return ""
     spoken = match.group(1).strip()
     # Unquoted prompts often append camera directions after the requested
     # sentence. Production directions are never words for TTS or lip sync.
     stop = re.search(
-        r"\s+(?:keep\s+the\s+camera|camera\s+(?:must|should)|no\s+narration|"
+        r"\s+(?:accurate\s+(?:mouth|lip)|lip[ -]?sync|mouth\s+movement|"
+        r"keep\s+the\s+camera|camera\s+(?:must|should)|no\s+narration|"
         r"do\s+not|don't|avoid|visual\s+style|shot\s+direction|aspect\s+ratio)\b",
         spoken, re.I,
     )

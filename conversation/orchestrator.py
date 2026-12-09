@@ -178,7 +178,7 @@ async def _character_dialogue(subject: str, duration_seconds: int) -> str:
     """Write only what the visible character says; fail safely to clean topical copy."""
     seconds = max(5, min(300, int(duration_seconds or 15)))
     target_words = max(8, min(520, round(seconds * 2.1)))
-    fallback = f"Let me show you {subject}. Here is what makes it useful, how it works, and the detail that matters most."
+    fallback = f"{subject}."
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key:
         return " ".join(fallback.split()[:target_words])
@@ -186,8 +186,9 @@ async def _character_dialogue(subject: str, duration_seconds: int) -> str:
     instructions = (
         "Write spoken dialogue for the visible main character of a short social video. "
         f"The subject is: {subject}. Write about {target_words} words for {seconds} seconds. "
-        "Use natural first-person presenter language grounded only in that subject. Return only the words to speak. "
+        "Use natural first-person presenter language grounded only in that subject. Begin directly with the topic or benefit. Return only the words to speak. "
         "Never mention a video, scene, screen, character, creator, storyboard, prompt, camera, duration, or production. "
+        "Never begin with generic framing such as 'here is', 'let me show you', 'in this video', or 'today we will'. "
         "Do not add a speaker label, quotation marks, stage directions, or unsupported claims."
     )
     try:
