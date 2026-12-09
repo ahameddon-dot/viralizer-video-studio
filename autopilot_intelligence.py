@@ -454,6 +454,11 @@ def replace_concept_narration(root: Path, customer_id: str, concept_id: str, nar
             end = round(len(words) * (index + 1) / len(scenes))
             scene["narration"] = " ".join(words[start:end]) if clean else ""
             scene["narration_locked"] = True
+            versions = (content.get("keyframes") or {}).get(str(index)) or []
+            if versions:
+                # A lip-sync job belongs to the exact spoken line. Never let a
+                # prior narration-only or prior-dialogue clip survive an edit.
+                versions[-1].pop("animation", None)
         content["narration_script"] = clean
         content["narration_locked"] = True
         db.execute(

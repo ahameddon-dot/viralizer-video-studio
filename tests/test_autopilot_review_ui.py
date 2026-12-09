@@ -27,6 +27,14 @@ class AutopilotReviewUiTests(unittest.TestCase):
         self.assertIn("autopilot-chat-avatar.js", self.chat_page)
         self.assertIn("user_photo_id=payload.user_photo_id", self.app)
 
+    def test_visible_dialogue_requires_speaker_framing_and_fresh_animation_inputs(self):
+        self.assertIn("VISIBLE SPEAKER COMPOSITION CONTRACT", self.app)
+        self.assertIn("This is a speaking portrait, never torso-only B-roll", self.app)
+        self.assertIn("LOCKED SPEAKING SHOT", self.app)
+        self.assertIn('"input_signature": animation_input_signature', self.app)
+        self.assertIn('str(existing_animation.get("input_signature") or "") == animation_input_signature', self.app)
+        self.assertIn("does not match the current image and speech", self.app)
+
     def test_manual_direction_wrapper_has_its_own_scope_safe_mode_reader(self):
         self.assertIn("(()=>{const directionMode=()=>document.querySelector", self.product)
         self.assertIn("AI Growth Assistant", self.page)

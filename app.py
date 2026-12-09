@@ -3030,6 +3030,7 @@ async def generate_autopilot_keyframe(request: Request, concept_id: str, payload
     if payload.scene_index < 0 or payload.scene_index >= len(scenes):
         raise HTTPException(404, "Storyboard scene was not found.")
     scene = scenes[payload.scene_index]
+    speech_mode = scene_speech_mode(scene, concept.get("content") or {})
     keyframes = concept["content"].get("keyframes") or {}
     existing_versions = keyframes.get(str(payload.scene_index)) or []
     if (existing_versions and not existing_versions[-1].get("stale") and
@@ -3052,9 +3053,18 @@ async def generate_autopilot_keyframe(request: Request, concept_id: str, payload
         else:
             raise HTTPException(409, "Generate and approve Scene 1 first. It becomes the identity reference for every later scene.")
     prompt = topic_grounded_keyframe_prompt(concept["content"], scene, str(scene.get("keyframe_prompt") or ""))
+    if speech_mode == VISIBLE_DIALOGUE:
+        prompt = (
+            "VISIBLE SPEAKER COMPOSITION CONTRACT: create a chest-up, front-facing medium close-up of the primary speaker looking into camera. "
+            "The complete head, both eyes, nose, lips, chin, and shoulders must remain inside frame; the unobstructed face must occupy at least one third of the image. "
+            "Keep hands, food, tools, foreground objects, hair, and shadows away from the mouth. This is a speaking portrait, never torso-only B-roll. "
+            + prompt
+        )
     if payload.user_direction.strip():
         prompt += " CUSTOMER CREATIVE DIRECTION (apply while preserving the storyboard purpose): " + " ".join(payload.user_direction.split())
     negative_prompt = str(scene.get("negative_prompt") or "")
+    if speech_mode == VISIBLE_DIALOGUE:
+        negative_prompt += " No cropped head, cropped face, hidden mouth, profile view, looking away, torso-only framing, wide shot, face obstruction, mask, hands or objects over lips."
     if payload.avoid.strip():
         negative_prompt += " Customer exclusions: " + " ".join(payload.avoid.split())
     if user_photo_path:
@@ -3170,19 +3180,28 @@ async def animate_autopilot_keyframe(request: Request, concept_id: str, payload:
     if latest.get("stale"):
         raise HTTPException(409, "This scene was edited after its image was made. Regenerate the image before animating it.")
     existing_animation = latest.get("animation") or {}
-    if existing_animation.get("job_id") and str(existing_animation.get("status") or "") in {"queued", "processing", "complete", "succeeded"}:
+    scene = scenes[payload.scene_index]
+    speech_mode = scene_speech_mode(scene, concept.get("content") or {})
+    narration = scene_narration(scene)
+    animation_input_signature = hashlib.sha256(json.dumps({
+        "keyframe_sha256": str(latest.get("sha256") or ""),
+        "motion_prompt": str(scene.get("motion_prompt") or ""),
+        "negative_prompt": str(scene.get("negative_prompt") or ""),
+        "speech_mode": speech_mode,
+        "narration": narration,
+    }, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    if (existing_animation.get("job_id") and
+            str(existing_animation.get("status") or "") in {"queued", "processing", "complete", "succeeded"} and
+            str(existing_animation.get("input_signature") or "") == animation_input_signature):
         return {"keyframe": latest, "job_id": str(existing_animation.get("job_id")), "status": str(existing_animation.get("status") or "processing"), "reused": True}
     path = Path(os.getenv("APP_DATA_DIR", str(ROOT / "data"))) / "autopilot_keyframes" / customer_id / concept_id / str(latest.get("filename") or "")
     if not path.is_file():
         await restore_object_file(path, f"autopilot_keyframes/{customer_id}/{concept_id}/{path.name}")
     if not path.is_file():
         raise HTTPException(404, "Keyframe image file was not found.")
-    scene = scenes[payload.scene_index]
-    speech_mode = scene_speech_mode(scene, concept.get("content") or {})
-    narration = scene_narration(scene)
     motion_prompt = str(scene.get("motion_prompt") or "")
     if speech_mode == VISIBLE_DIALOGUE and narration:
-        motion_prompt += " The primary visible speaker delivers the supplied line naturally to camera; keep the face clearly visible and avoid cuts or obstructions around the mouth."
+        motion_prompt += " LOCKED SPEAKING SHOT: the primary speaker delivers the supplied line naturally to camera. Keep the exact chest-up framing and the complete face visible for all five seconds. Use a locked camera with only natural head, eye, and facial movement; no zoom, pan, tilt, reframing, cutaway, cooking close-up, hand close-up, or object crossing the face or mouth."
     else:
         motion_prompt += " This is voice-over or silent B-roll: nobody speaks on camera, all visible mouths remain naturally closed, and no lip movement is generated."
     try:
@@ -3195,6 +3214,7 @@ async def animate_autopilot_keyframe(request: Request, concept_id: str, payload:
         "provider": "pixverse", "image_id": image_id, "job_id": str(job_id),
         "base_job_id": str(job_id), "status": "processing", "generation_mode": "image_to_video",
         "duration_seconds": 5, "speech_mode": speech_mode, "scene_narration": narration,
+        "input_signature": animation_input_signature, "keyframe_sha256": str(latest.get("sha256") or ""),
         "lip_sync_pending": speech_mode == VISIBLE_DIALOGUE and bool(narration), "lip_sync_applied": False,
     })
     return {"keyframe": keyframe, "job_id": str(job_id), "status": "processing"}
@@ -3327,6 +3347,15 @@ async def _finalize_autopilot_concept(customer_id: str, concept_id: str, payload
                 raise HTTPException(502, str(exc)) from exc
         speech_mode = str(animation.get("speech_mode") or scene_speech_mode(storyboard[scene_index], concept.get("content") or {}))
         narration = str(animation.get("scene_narration") or scene_narration(storyboard[scene_index]))
+        expected_signature = hashlib.sha256(json.dumps({
+            "keyframe_sha256": str(latest.get("sha256") or ""),
+            "motion_prompt": str(storyboard[scene_index].get("motion_prompt") or ""),
+            "negative_prompt": str(storyboard[scene_index].get("negative_prompt") or ""),
+            "speech_mode": speech_mode,
+            "narration": narration,
+        }, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        if str(animation.get("input_signature") or "") != expected_signature:
+            raise HTTPException(409, f"Scene {scene_index + 1} does not match the current image and speech. Re-render this scene before finalizing.")
         if speech_mode == VISIBLE_DIALOGUE and narration and not animation.get("lip_sync_applied"):
             raise HTTPException(409, f"Scene {scene_index + 1} has visible dialogue but is not lip-synced. Re-render this scene before finalizing.")
         normalized_path = clip_root / f"scene-{scene_index}-{job_id}-audio.mp4"
